@@ -1,8 +1,8 @@
 import { Capacitor } from '@capacitor/core';
-import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { SIZE, makeCanvas, compose, opaqueBounds, unionBox } from './compose.js';
-import { cutout, prepare, analyze } from './segment.js';
+import { cutout, prepare, analyze, checkLastRunCrashed } from './segment.js';
 import { openEditor } from './editor.js';
 import { encodeStatic, encodeAnimated, ANIMATED_MAX_MS } from './webp.js';
 import { loadVideo, extractFrames } from './video.js';
@@ -479,6 +479,20 @@ async function renderPacks() {
 
 // Arranque: en la app, que Play Services vaya preparando el modelo en segundo plano
 prepare().catch(() => {});
+
+// ¿Petó la última vez? Enseñamos el motivo para poder arreglarlo
+(async () => {
+  const crashedSplitting = checkLastRunCrashed();
+  let log = '';
+  if (Capacitor.isNativePlatform()) {
+    try {
+      log = (await Filesystem.readFile({ path: 'crash.txt', directory: Directory.Data, encoding: Encoding.UTF8 })).data;
+      await Filesystem.deleteFile({ path: 'crash.txt', directory: Directory.Data });
+    } catch { /* no hubo error */ }
+  }
+  if (crashedSplitting) toast('La app se cerró separando objetos: he activado el modo sencillo de recorte', 6000);
+  if (log) showError('La app se cerró por un error. Pásale esto a tu colega:\n' + log.split('\n').slice(0, 6).join('\n'));
+})();
 
 // Solo para pruebas automáticas
 window.__stickers = { state, ui, packs, buildSticker, renderPacks };

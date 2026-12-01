@@ -149,21 +149,54 @@ function splitIslands(cut) {
  * Analiza una foto: devuelve el primer plano recortado y la lista de objetos.
  * { cut: canvas, subjects: [{x, y, w, h, canvas}] }
  */
+// Red de seguridad: si la app se cerró mientras separaba objetos, la próxima vez
+// usamos el modo sencillo (como en la v2) en vez de volver a petar.
+const PENDING = 'multiPending', DISABLED = 'multiDisabled';
+const store = {
+  get: k => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } },
+  del: k => { try { localStorage.removeItem(k); } catch { /* sin almacenamiento */ } },
+};
+/** Llamar al arrancar. Devuelve true si la última vez petó separando objetos. */
+export function checkLastRunCrashed() {
+  if (!store.get(PENDING)) return false;
+  store.del(PENDING);
+  store.set(DISABLED, '1');
+  return true;
+}
+
+function applyAlpha(src, mask) {
+  const c = document.createElement('canvas');
+  c.width = src.width; c.height = src.height;
+  const x = c.getContext('2d');
+  x.drawImage(src, 0, 0);
+  x.globalCompositeOperation = 'destination-in';
+  x.drawImage(mask, 0, 0, src.width, src.height);
+  return c;
+}
+
 export async function analyze(srcCanvas, onStatus = () => {}) {
   if (native) await prepare(onStatus);
-  if (mlkit) {
+  if (mlkit && !store.get(DISABLED)) {
     const jpeg = srcCanvas.toDataURL('image/jpeg', 0.92).split(',')[1];
+    store.set(PENDING, '1');
     try {
-      const r = await Segmenter.segment({ image: jpeg, subjects: true });
-      const cut = await loadCanvas(r.image);
+      // masks: true → el nativo manda siluetas ligeras; el color lo ponemos aquí
+      const r = await Segmenter.segment({ image: jpeg, subjects: true, masks: true });
+      const cut = applyAlpha(srcCanvas, await loadCanvas(r.image));
       const subjects = [];
       for (const s of r.subjects || []) subjects.push({ x: s.x, y: s.y, w: s.w, h: s.h, canvas: await loadCanvas(s.image) });
       return { cut, subjects: subjects.length ? subjects : splitIslands(cut) };
     } catch (e) {
-      if (e.code !== 'NO_SUBJECT') throw e;
-      const c = document.createElement('canvas');
-      c.width = srcCanvas.width; c.height = srcCanvas.height;
-      return { cut: c, subjects: [] };
+      if (e.code === 'NO_SUBJECT') {
+        const c = document.createElement('canvas');
+        c.width = srcCanvas.width; c.height = srcCanvas.height;
+        return { cut: c, subjects: [] };
+      }
+      console.warn('Separar objetos falló, uso el modo sencillo', e);
+      // sigue abajo con el recorte normal
+    } finally {
+      store.del(PENDING);
     }
   }
   const cut = await cutout(srcCanvas, onStatus);

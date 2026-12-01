@@ -52,6 +52,21 @@ public class SegmenterPlugin extends Plugin {
         return multiSegmenter;
     }
 
+    /**
+     * Solo la silueta: píxeles blancos con el alfa del original. Comprime muchísimo
+     * mejor que la imagen a color (decenas de KB en vez de MB) → no satura el puente JS.
+     */
+    private static String maskPng64(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        int[] px = new int[w * h];
+        b.getPixels(px, 0, w, 0, 0, w, h);
+        for (int i = 0; i < px.length; i++) px[i] = (px[i] & 0xFF000000) | 0x00FFFFFF;
+        Bitmap m = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888);
+        String out = png64(m);
+        m.recycle();
+        return out;
+    }
+
     private static String png64(Bitmap b) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         b.compress(Bitmap.CompressFormat.PNG, 100, out);
@@ -113,41 +128,52 @@ public class SegmenterPlugin extends Plugin {
     }
 
     /**
-     * Entrada: {image: base64 JPEG/PNG, subjects?: boolean}.
-     * Salida: {image: PNG base64 del primer plano, subjects?: [{x,y,w,h,image}]} (cada objeto recortado).
+     * Entrada: {image: base64 JPEG/PNG, subjects?: boolean, masks?: boolean}.
+     * Salida: {image: PNG base64 del primer plano, subjects?: [{x,y,w,h,image}]}.
+     * Con masks=true, todas las imágenes son siluetas (blanco + alfa) en vez de color.
      */
     @PluginMethod
     public void segment(PluginCall call) {
         String b64 = call.getString("image");
         boolean wantSubjects = Boolean.TRUE.equals(call.getBoolean("subjects", false));
+        boolean masks = Boolean.TRUE.equals(call.getBoolean("masks", false));
         if (b64 == null) { call.reject("Falta image"); return; }
         io.execute(() -> {
-            byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
-            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-            if (bmp == null) { call.reject("Imagen no válida"); return; }
-            (wantSubjects ? multi() : seg()).process(InputImage.fromBitmap(bmp, 0))
-                    .addOnSuccessListener(io, result -> {
-                        Bitmap fg = result.getForegroundBitmap();
-                        if (fg == null) { call.reject("No he encontrado ningún sujeto", "NO_SUBJECT"); return; }
-                        JSObject r = new JSObject();
-                        r.put("image", png64(fg));
-                        if (wantSubjects && result.getSubjects() != null) {
-                            JSArray arr = new JSArray();
-                            for (Subject s : result.getSubjects()) {
-                                if (s.getBitmap() == null) continue;
-                                JSObject o = new JSObject();
-                                o.put("x", s.getStartX());
-                                o.put("y", s.getStartY());
-                                o.put("w", s.getWidth());
-                                o.put("h", s.getHeight());
-                                o.put("image", png64(s.getBitmap()));
-                                arr.put(o);
+            try {
+                byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                if (bmp == null) { call.reject("Imagen no válida"); return; }
+                (wantSubjects ? multi() : seg()).process(InputImage.fromBitmap(bmp, 0))
+                        .addOnSuccessListener(io, result -> {
+                            try {
+                                Bitmap fg = result.getForegroundBitmap();
+                                if (fg == null) { call.reject("No he encontrado ningún sujeto", "NO_SUBJECT"); return; }
+                                JSObject r = new JSObject();
+                                r.put("image", masks ? maskPng64(fg) : png64(fg));
+                                if (wantSubjects && result.getSubjects() != null) {
+                                    JSArray arr = new JSArray();
+                                    for (Subject s : result.getSubjects()) {
+                                        Bitmap sb = s.getBitmap();
+                                        if (sb == null) continue;
+                                        JSObject o = new JSObject();
+                                        o.put("x", s.getStartX());
+                                        o.put("y", s.getStartY());
+                                        o.put("w", s.getWidth());
+                                        o.put("h", s.getHeight());
+                                        o.put("image", masks ? maskPng64(sb) : png64(sb));
+                                        arr.put(o);
+                                    }
+                                    r.put("subjects", arr);
+                                }
+                                call.resolve(r);
+                            } catch (Throwable t) {
+                                call.reject("Error nativo: " + t, "NATIVE");
                             }
-                            r.put("subjects", arr);
-                        }
-                        call.resolve(r);
-                    })
-                    .addOnFailureListener(io, e -> call.reject("ML Kit: " + e.getMessage(), "MLKIT"));
+                        })
+                        .addOnFailureListener(io, e -> call.reject("ML Kit: " + e.getMessage(), "MLKIT"));
+            } catch (Throwable t) {
+                call.reject("Error nativo: " + t, "NATIVE");
+            }
         });
     }
 }
