@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14161b">
+  <title>Stickers</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Stickers</h1>
+    <span class="ver">v1</span>
+  </header>
+
+  <main>
+    <section class="stage">
+      <canvas id="preview" width="512" height="512"></canvas>
+      <div id="empty" class="empty">
+        <p>Elige una foto y te recorto el fondo</p>
+      </div>
+      <div id="busy" class="busy" hidden>
+        <div class="spinner"></div>
+        <p id="busyText">Recortando…</p>
+      </div>
+    </section>
+
+    <label class="btn primary file">
+      <input id="file" type="file" accept="image/*">
+      📷 Elegir foto
+    </label>
+
+    <section id="controls" class="controls" hidden>
+      <div class="row">
+        <label class="switch"><input id="useCut" type="checkbox" checked> Recorte automático</label>
+      </div>
+
+      <div class="row">
+        <label class="switch"><input id="border" type="checkbox" checked> Borde blanco</label>
+        <input id="borderW" type="range" min="4" max="24" value="12" aria-label="Grosor del borde">
+      </div>
+
+      <div class="row col">
+        <input id="text" type="text" maxlength="40" placeholder="Texto (opcional)" autocomplete="off">
+        <div class="row">
+          <select id="textPos" aria-label="Posición del texto">
+            <option value="bottom">Abajo</option>
+            <option value="top">Arriba</option>
+          </select>
+          <input id="textSize" type="range" min="36" max="110" value="64" aria-label="Tamaño del texto">
+        </div>
+      </div>
+
+      <p id="info" class="info"></p>
+      <button id="save" class="btn primary">💾 Guardar / compartir sticker</button>
+    </section>
+
+    <p id="error" class="error" hidden></p>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

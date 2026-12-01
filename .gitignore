@@ -1,0 +1,8 @@
+node_modules/
+# Se generan en el build (npm run bg / npm run build)
+www/app.js
+www/bg/
+# ¡La clave de firma NUNCA al repo!
+*.jks
+*.keystore
+*.apk

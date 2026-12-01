@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Stickers</string>
+    <string name="title_activity_main">Stickers</string>
+    <string name="package_name">com.alfredo.stickers</string>
+    <string name="custom_url_scheme">com.alfredo.stickers</string>
+</resources>
