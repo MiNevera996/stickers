@@ -82,3 +82,90 @@ export async function cutout(srcCanvas, onStatus = () => {}) {
   const url = URL.createObjectURL(blob);
   try { return await canvasFromImage(url); } finally { URL.revokeObjectURL(url); }
 }
+
+// ---------- Objetos por separado (para elegir qué entra en el sticker) ----------
+
+const loadCanvas = b64 => canvasFromImage('data:image/png;base64,' + b64);
+
+/**
+ * Divide una máscara en "islas" (componentes conectados) cuando el motor no
+ * separa objetos (plan B / navegador). Trabaja a baja resolución para ir rápido.
+ */
+function splitIslands(cut) {
+  const W = cut.width, H = cut.height;
+  const s = Math.min(1, 256 / Math.max(W, H));
+  const w = Math.max(1, Math.round(W * s)), h = Math.max(1, Math.round(H * s));
+  const small = document.createElement('canvas');
+  small.width = w; small.height = h;
+  const sctx = small.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(cut, 0, 0, w, h);
+  const a = sctx.getImageData(0, 0, w, h).data;
+  const label = new Int32Array(w * h).fill(-1);
+  const comps = [];
+  for (let i = 0; i < w * h; i++) {
+    if (label[i] !== -1 || a[i * 4 + 3] < 64) continue;
+    const id = comps.length;
+    let x0 = w, y0 = h, x1 = 0, y1 = 0, n = 0;
+    const stack = [i];
+    label[i] = id;
+    while (stack.length) {
+      const p = stack.pop();
+      const x = p % w, y = (p / w) | 0;
+      n++;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      for (const q of [p - 1, p + 1, p - w, p + w]) {
+        if (q < 0 || q >= w * h) continue;
+        if ((q === p - 1 && x === 0) || (q === p + 1 && x === w - 1)) continue;
+        if (label[q] === -1 && a[q * 4 + 3] >= 64) { label[q] = id; stack.push(q); }
+      }
+    }
+    comps.push({ id, n, x0, y0, x1, y1 });
+  }
+  const total = comps.reduce((t, c) => t + c.n, 0);
+  return comps
+    .filter(c => c.n >= total * 0.02) // ignoramos motas
+    .map(c => {
+      // Recorte de cada isla a resolución completa usando su etiqueta como máscara
+      const m = document.createElement('canvas');
+      m.width = w; m.height = h;
+      const mctx = m.getContext('2d');
+      const img = mctx.createImageData(w, h);
+      for (let i = 0; i < w * h; i++) if (label[i] === c.id) img.data[i * 4 + 3] = 255;
+      mctx.putImageData(img, 0, 0);
+      const x = Math.max(0, Math.floor((c.x0 - 1) / s)), y = Math.max(0, Math.floor((c.y0 - 1) / s));
+      const x2 = Math.min(W, Math.ceil((c.x1 + 2) / s)), y2 = Math.min(H, Math.ceil((c.y1 + 2) / s));
+      const out = document.createElement('canvas');
+      out.width = x2 - x; out.height = y2 - y;
+      const o = out.getContext('2d');
+      o.drawImage(cut, x, y, out.width, out.height, 0, 0, out.width, out.height);
+      o.globalCompositeOperation = 'destination-in';
+      o.imageSmoothingEnabled = true;
+      o.drawImage(m, x * s, y * s, out.width * s, out.height * s, 0, 0, out.width, out.height);
+      return { x, y, w: out.width, h: out.height, canvas: out };
+    });
+}
+
+/**
+ * Analiza una foto: devuelve el primer plano recortado y la lista de objetos.
+ * { cut: canvas, subjects: [{x, y, w, h, canvas}] }
+ */
+export async function analyze(srcCanvas, onStatus = () => {}) {
+  if (native) await prepare(onStatus);
+  if (mlkit) {
+    const jpeg = srcCanvas.toDataURL('image/jpeg', 0.92).split(',')[1];
+    try {
+      const r = await Segmenter.segment({ image: jpeg, subjects: true });
+      const cut = await loadCanvas(r.image);
+      const subjects = [];
+      for (const s of r.subjects || []) subjects.push({ x: s.x, y: s.y, w: s.w, h: s.h, canvas: await loadCanvas(s.image) });
+      return { cut, subjects: subjects.length ? subjects : splitIslands(cut) };
+    } catch (e) {
+      if (e.code !== 'NO_SUBJECT') throw e;
+      const c = document.createElement('canvas');
+      c.width = srcCanvas.width; c.height = srcCanvas.height;
+      return { cut: c, subjects: [] };
+    }
+  }
+  const cut = await cutout(srcCanvas, onStatus);
+  return { cut, subjects: splitIslands(cut) };
+}

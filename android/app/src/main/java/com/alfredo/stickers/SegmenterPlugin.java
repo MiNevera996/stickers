@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.util.Base64;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -15,6 +16,7 @@ import com.google.android.gms.common.moduleinstall.ModuleInstallClient;
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest;
 import com.google.android.gms.common.moduleinstall.ModuleInstallStatusUpdate;
 import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.segmentation.subject.Subject;
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation;
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenter;
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions;
@@ -26,7 +28,8 @@ import java.util.concurrent.Executors;
 /** Recorte nativo con ML Kit Subject Segmentation (el mismo motor que usa Google para stickers). */
 @CapacitorPlugin(name = "Segmenter")
 public class SegmenterPlugin extends Plugin {
-    private SubjectSegmenter segmenter;
+    private SubjectSegmenter segmenter;      // solo primer plano (rápido, para vídeo)
+    private SubjectSegmenter multiSegmenter; // además, cada objeto por separado (fotos)
     private final ExecutorService io = Executors.newSingleThreadExecutor();
 
     private SubjectSegmenter seg() {
@@ -35,6 +38,24 @@ public class SegmenterPlugin extends Plugin {
                     new SubjectSegmenterOptions.Builder().enableForegroundBitmap().build());
         }
         return segmenter;
+    }
+
+    private SubjectSegmenter multi() {
+        if (multiSegmenter == null) {
+            multiSegmenter = SubjectSegmentation.getClient(
+                    new SubjectSegmenterOptions.Builder()
+                            .enableForegroundBitmap()
+                            .enableMultipleSubjects(new SubjectSegmenterOptions.SubjectResultOptions.Builder()
+                                    .enableSubjectBitmap().build())
+                            .build());
+        }
+        return multiSegmenter;
+    }
+
+    private static String png64(Bitmap b) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.PNG, 100, out);
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
     }
 
     /** Asegura que Play Services tiene el modelo descargado. Resuelve {ready:true} cuando está listo. */
@@ -91,23 +112,39 @@ public class SegmenterPlugin extends Plugin {
         return r;
     }
 
-    /** Entrada: {image: base64 JPEG/PNG}. Salida: {image: base64 PNG con fondo transparente}. */
+    /**
+     * Entrada: {image: base64 JPEG/PNG, subjects?: boolean}.
+     * Salida: {image: PNG base64 del primer plano, subjects?: [{x,y,w,h,image}]} (cada objeto recortado).
+     */
     @PluginMethod
     public void segment(PluginCall call) {
         String b64 = call.getString("image");
+        boolean wantSubjects = Boolean.TRUE.equals(call.getBoolean("subjects", false));
         if (b64 == null) { call.reject("Falta image"); return; }
         io.execute(() -> {
             byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
             Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
             if (bmp == null) { call.reject("Imagen no válida"); return; }
-            seg().process(InputImage.fromBitmap(bmp, 0))
+            (wantSubjects ? multi() : seg()).process(InputImage.fromBitmap(bmp, 0))
                     .addOnSuccessListener(io, result -> {
                         Bitmap fg = result.getForegroundBitmap();
                         if (fg == null) { call.reject("No he encontrado ningún sujeto", "NO_SUBJECT"); return; }
-                        ByteArrayOutputStream out = new ByteArrayOutputStream();
-                        fg.compress(Bitmap.CompressFormat.PNG, 100, out);
                         JSObject r = new JSObject();
-                        r.put("image", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+                        r.put("image", png64(fg));
+                        if (wantSubjects && result.getSubjects() != null) {
+                            JSArray arr = new JSArray();
+                            for (Subject s : result.getSubjects()) {
+                                if (s.getBitmap() == null) continue;
+                                JSObject o = new JSObject();
+                                o.put("x", s.getStartX());
+                                o.put("y", s.getStartY());
+                                o.put("w", s.getWidth());
+                                o.put("h", s.getHeight());
+                                o.put("image", png64(s.getBitmap()));
+                                arr.put(o);
+                            }
+                            r.put("subjects", arr);
+                        }
                         call.resolve(r);
                     })
                     .addOnFailureListener(io, e -> call.reject("ML Kit: " + e.getMessage(), "MLKIT"));

@@ -7,6 +7,8 @@ App Android para crear stickers de WhatsApp a partir de fotos y vídeos, con rec
 - Vídeo → trozo de hasta 8 s → recorte fotograma a fotograma (opcional) → WebP animado ≤500 KB
 - Packs (3–30 stickers, estáticos o animados) → «Añadir a WhatsApp»
 
+**v3:** editor de recorte (tocar objetos para añadir, mantener para quitar, pincel, goma, lazo, deshacer), colores de borde y texto, selector de emojis.
+
 ## Cómo funciona
 
 - **Recorte:** ML Kit Subject Segmentation de Google (nativo y rápido; Play Services descarga el modelo la primera vez). Plan B y modo navegador: [@imgly/background-removal](https://github.com/imgly/background-removal-js) en WebAssembly.
@@ -18,7 +20,8 @@ App Android para crear stickers de WhatsApp a partir de fotos y vídeos, con rec
 ```
 src/main.js              ← interfaz y flujo
 src/compose.js           ← dibuja el sticker (borde, texto)
-src/segment.js           ← recorte (ML Kit / IMG.LY)
+src/segment.js           ← recorte y objetos por separado (ML Kit / IMG.LY)
+src/editor.js            ← editor de recorte a mano
 src/webp.js              ← WebP estático y animado
 src/video.js             ← fotogramas de vídeo
 src/packs.js             ← packs en el almacenamiento de la app
@@ -82,5 +85,5 @@ npm run serve    # http://localhost:8080 en el navegador
 En el navegador, "Guardar" descarga el `.webp`; en la app abre el menú de compartir.
 
 ## Próximas ideas
-- Retocar la máscara a mano (goma/pincel)
+- Zoom con dos dedos en el editor
 - Stickers con sonido: cuando WhatsApp publique el formato para apps externas

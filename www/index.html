@@ -9,7 +9,7 @@
 </head>
 <body>
   <header>
-    <h1>Stickers <span class="ver">v2</span></h1>
+    <h1>Stickers <span class="ver">v3</span></h1>
     <nav class="tabs">
       <button class="tab active" data-tab="create">Crear</button>
       <button class="tab" data-tab="packs">Mis packs</button>
@@ -20,76 +20,112 @@
   <main id="view-create" class="view">
     <section class="stage">
       <canvas id="preview" width="512" height="512"></canvas>
-      <div id="empty" class="empty"><p>Elige una foto o un vídeo</p></div>
+      <div id="empty" class="empty">
+        <div class="empty-icon">✨</div>
+        <p>Elige una foto o un vídeo<br>y te hago el sticker</p>
+      </div>
       <div id="busy" class="busy" hidden>
         <div class="spinner"></div>
         <p id="busyText">Recortando…</p>
       </div>
     </section>
 
-    <div class="row two">
-      <label class="btn primary file"><input id="filePhoto" type="file" accept="image/*">📷 Foto</label>
-      <label class="btn primary file"><input id="fileVideo" type="file" accept="video/*">🎬 Vídeo</label>
+    <div id="source" class="source">
+      <label class="src-btn"><input id="filePhoto" type="file" accept="image/*"><b>📷</b><span>Foto</span></label>
+      <label class="src-btn"><input id="fileVideo" type="file" accept="video/*"><b>🎬</b><span>Vídeo</span></label>
     </div>
 
-    <section id="videoCtl" class="card" hidden>
-      <div class="field">
-        <span>Inicio <b id="vStartLbl">0,0 s</b></span>
-        <input id="vStart" type="range" min="0" max="1" step="0.1" value="0">
-      </div>
-      <div class="field">
-        <span>Duración <b id="vDurLbl">3,0 s</b></span>
-        <input id="vDur" type="range" min="1" max="8" step="0.5" value="3">
-      </div>
-      <div class="row">
-        <label>Fotogramas/s
-          <select id="vFps">
-            <option>8</option><option selected>10</option><option>12</option><option>15</option>
-          </select>
-        </label>
-        <label class="switch"><input id="vCut" type="checkbox" checked> Recortar fondo</label>
-      </div>
-      <button id="vGen" class="btn">🎬 Generar animación</button>
-    </section>
+    <div id="controls" hidden>
+      <nav class="toolbar">
+        <button class="tool" data-panel="cut"><b>✂️</b><span>Recorte</span></button>
+        <button class="tool" data-panel="video"><b>🎬</b><span>Vídeo</span></button>
+        <button class="tool" data-panel="border"><b>⭕</b><span>Borde</span></button>
+        <button class="tool" data-panel="text"><b>🔤</b><span>Texto</span></button>
+        <button class="tool" data-panel="emoji"><b id="emojiIcon">😂</b><span>Emoji</span></button>
+      </nav>
 
-    <section id="controls" class="card" hidden>
-      <div id="cutRow" class="row">
-        <label class="switch"><input id="useCut" type="checkbox" checked> Recorte automático</label>
-      </div>
-      <div class="row">
-        <label class="switch"><input id="border" type="checkbox" checked> Borde blanco</label>
-        <input id="borderW" type="range" min="4" max="24" value="12" aria-label="Grosor del borde">
-      </div>
-      <input id="text" type="text" maxlength="40" placeholder="Texto (opcional)" autocomplete="off">
-      <div class="row">
-        <select id="textPos" aria-label="Posición del texto">
-          <option value="bottom">Abajo</option>
-          <option value="top">Arriba</option>
-        </select>
-        <input id="textSize" type="range" min="36" max="110" value="64" aria-label="Tamaño del texto">
-      </div>
-      <div class="row">
-        <label class="grow">Emojis
-          <input id="emojis" type="text" value="😂" maxlength="12" autocomplete="off" aria-label="Emojis del sticker (1 a 3)">
-        </label>
-      </div>
+      <!-- Recorte -->
+      <section class="panel" data-panel="cut">
+        <div class="seg" id="cutSeg">
+          <button data-v="off">Original</button>
+          <button data-v="on" class="on">Recortado</button>
+        </div>
+        <button id="openEditor" class="btn big">✏️ Elegir objetos y retocar</button>
+        <p id="cutInfo" class="muted"></p>
+      </section>
 
-      <p id="info" class="info"></p>
+      <!-- Vídeo -->
+      <section class="panel" data-panel="video">
+        <div class="slider-row"><span>Inicio</span><input id="vStart" type="range" min="0" max="1" step="0.1" value="0"><output id="vStartLbl">0,0 s</output></div>
+        <div class="slider-row"><span>Duración</span><input id="vDur" type="range" min="1" max="8" step="0.5" value="3"><output id="vDurLbl">3,0 s</output></div>
+        <div class="slider-row"><span>Fluidez</span>
+          <div class="seg small" id="fpsSeg">
+            <button data-v="8">8</button><button data-v="10" class="on">10</button><button data-v="12">12</button><button data-v="15">15</button>
+          </div><output>fps</output>
+        </div>
+        <label class="toggle"><input id="vCut" type="checkbox" checked><i></i> Recortar fondo</label>
+        <button id="vGen" class="btn big">🎬 Generar animación</button>
+      </section>
 
-      <div class="row">
-        <select id="packSel" class="grow" aria-label="Pack"></select>
-        <button id="newPack" class="btn small" type="button">＋ Pack</button>
-      </div>
-      <button id="addToPack" class="btn primary">➕ Añadir al pack</button>
-      <button id="share" class="btn">📤 Compartir archivo</button>
-    </section>
+      <!-- Borde -->
+      <section class="panel" data-panel="border">
+        <div class="swatches" id="borderColors">
+          <button data-c="none" class="none" aria-label="Sin borde">∅</button>
+          <button data-c="#ffffff" class="on" style="--c:#ffffff"></button>
+          <button data-c="#111111" style="--c:#111111"></button>
+          <button data-c="#ffd60a" style="--c:#ffd60a"></button>
+          <button data-c="#25d366" style="--c:#25d366"></button>
+          <button data-c="#ff4fa3" style="--c:#ff4fa3"></button>
+          <button data-c="#3a86ff" style="--c:#3a86ff"></button>
+        </div>
+        <div class="slider-row"><span>Grosor</span><input id="borderW" type="range" min="4" max="24" value="12"><output id="borderWLbl">12</output></div>
+      </section>
+
+      <!-- Texto -->
+      <section class="panel" data-panel="text">
+        <input id="text" type="text" maxlength="40" placeholder="Escribe algo…" autocomplete="off">
+        <div class="seg" id="textPosSeg">
+          <button data-v="top">⬆️ Arriba</button>
+          <button data-v="bottom" class="on">⬇️ Abajo</button>
+        </div>
+        <div class="slider-row"><span>Tamaño</span><input id="textSize" type="range" min="36" max="110" value="64"><output id="textSizeLbl">64</output></div>
+        <div class="swatches" id="textColors">
+          <button data-c="#ffffff" class="on" style="--c:#ffffff"></button>
+          <button data-c="#ffd60a" style="--c:#ffd60a"></button>
+          <button data-c="#111111" style="--c:#111111"></button>
+          <button data-c="#25d366" style="--c:#25d366"></button>
+          <button data-c="#ff4fa3" style="--c:#ff4fa3"></button>
+          <button data-c="#3a86ff" style="--c:#3a86ff"></button>
+        </div>
+      </section>
+
+      <!-- Emoji -->
+      <section class="panel" data-panel="emoji">
+        <p class="muted">Elige de 1 a 3. WhatsApp los usa para sugerirte el sticker.</p>
+        <div class="emoji-grid" id="emojiGrid"></div>
+      </section>
+
+      <!-- Guardar -->
+      <section class="savebar">
+        <p id="info" class="info"></p>
+        <div class="pack-pick">
+          <span>📦</span>
+          <select id="packSel" aria-label="Pack"></select>
+          <button id="newPack" class="btn icon" type="button" aria-label="Nuevo pack">＋</button>
+        </div>
+        <div class="row">
+          <button id="addToPack" class="btn primary grow">➕ Añadir al pack</button>
+          <button id="share" class="btn icon" aria-label="Compartir archivo">📤</button>
+        </div>
+      </section>
+    </div>
 
     <p id="error" class="error" hidden></p>
   </main>
 
   <!-- ============ PACKS ============ -->
   <main id="view-packs" class="view" hidden>
-    <p class="hint">WhatsApp pide de 3 a 30 stickers por pack, y no mezcla estáticos y animados.</p>
+    <p class="hint">WhatsApp pide de 3 a 30 stickers por pack, y no mezcla estáticos y animados. Toca un sticker para borrarlo.</p>
     <div id="packList"></div>
   </main>
 

@@ -1,6 +1,9 @@
 // Composición de un sticker 512×512: sujeto encajado + borde blanco + texto.
 export const SIZE = 512;
 
+const hexRgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const luminance = h => { const [r, g, b] = hexRgb(h); return (0.299 * r + 0.587 * g + 0.114 * b) / 255; };
+
 export function makeCanvas(w, h) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
@@ -33,7 +36,7 @@ export function unionBox(boxes) {
 
 /**
  * Dibuja el sticker en `out` (canvas 512×512).
- * opts: { border, borderW, text, textPos, textSize }
+ * opts: { border, borderW, borderColor, text, textPos, textSize, textColor }
  * box: zona de `src` a encajar (si no, se calcula sola)
  */
 export function compose(out, src, opts, box) {
@@ -63,9 +66,10 @@ export function compose(out, src, opts, box) {
     // Silueta con alfa "duro" para que el borde salga limpio
     const img = sctx.getImageData(0, 0, SIZE, SIZE);
     const d = img.data;
+    const [r, g, b] = hexRgb(opts.borderColor || '#ffffff');
     for (let i = 0; i < d.length; i += 4) {
       const on = d[i + 3] > 100;
-      d[i] = d[i + 1] = d[i + 2] = 255;
+      d[i] = r; d[i + 1] = g; d[i + 2] = b;
       d[i + 3] = on ? 255 : 0;
     }
     const sil = makeCanvas(SIZE, SIZE);
@@ -88,8 +92,9 @@ export function compose(out, src, opts, box) {
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.lineWidth = Math.max(4, size * 0.18);
-    ctx.strokeStyle = '#000';
-    ctx.fillStyle = '#fff';
+    const fill = opts.textColor || '#ffffff';
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = luminance(fill) > 0.5 ? '#000' : '#fff'; // contorno que contraste
     const y = opts.textPos === 'top' ? margin + band / 2 : SIZE - margin - band / 2;
     ctx.strokeText(text, SIZE / 2, y);
     ctx.fillText(text, SIZE / 2, y);

@@ -2,7 +2,8 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { SIZE, makeCanvas, compose, opaqueBounds, unionBox } from './compose.js';
-import { cutout, prepare } from './segment.js';
+import { cutout, prepare, analyze } from './segment.js';
+import { openEditor } from './editor.js';
 import { encodeStatic, encodeAnimated, ANIMATED_MAX_MS } from './webp.js';
 import { loadVideo, extractFrames } from './video.js';
 import * as packs from './packs.js';
@@ -12,16 +13,23 @@ const MAX_INPUT = 1600; // reducimos fotos enormes antes del recorte
 // ---------- DOM ----------
 const $ = id => document.getElementById(id);
 const el = Object.fromEntries([
-  'preview', 'empty', 'busy', 'busyText', 'filePhoto', 'fileVideo',
-  'videoCtl', 'vStart', 'vStartLbl', 'vDur', 'vDurLbl', 'vFps', 'vCut', 'vGen',
-  'controls', 'cutRow', 'useCut', 'border', 'borderW', 'text', 'textPos', 'textSize', 'emojis',
+  'preview', 'empty', 'busy', 'busyText', 'filePhoto', 'fileVideo', 'source', 'controls',
+  'cutSeg', 'openEditor', 'cutInfo',
+  'vStart', 'vStartLbl', 'vDur', 'vDurLbl', 'fpsSeg', 'vCut', 'vGen',
+  'borderColors', 'borderW', 'borderWLbl', 'text', 'textPosSeg', 'textSize', 'textSizeLbl', 'textColors',
+  'emojiGrid', 'emojiIcon',
   'info', 'packSel', 'newPack', 'addToPack', 'share', 'error', 'packList', 'toast',
   'view-create', 'view-packs',
 ].map(id => [id, $(id)]));
 
+const EMOJIS = ['😂', '🤣', '😍', '😘', '😎', '🥳', '😭', '😡', '😱', '🤔', '😴', '🙄', '👍', '🙏', '👋', '🔥', '❤️', '💩', '🎉', '💪', '🐱', '🐶', '🍺', '⚽'];
+
+// Estado de las opciones de diseño
+const ui = { useCut: true, borderColor: '#ffffff', textPos: 'bottom', textColor: '#ffffff', fps: 10, emojis: ['😂'] };
+
 const state = {
   mode: null,                         // 'photo' | 'video'
-  photo: { original: null, cut: null },
+  photo: { original: null, cut: null, mask: null, subjects: [] },
   video: { el: null, frames: null, box: null, frameMs: 100 },
   infoTimer: 0, playTimer: 0, playIdx: 0,
 };
@@ -38,14 +46,18 @@ function toast(msg, ms = 3500) {
   toastTimer = setTimeout(() => (el.toast.hidden = true), ms);
 }
 const opts = () => ({
-  border: el.border.checked, borderW: +el.borderW.value,
-  text: el.text.value, textPos: el.textPos.value, textSize: +el.textSize.value,
+  border: ui.borderColor !== 'none', borderW: +el.borderW.value, borderColor: ui.borderColor === 'none' ? '#ffffff' : ui.borderColor,
+  text: el.text.value, textPos: ui.textPos, textSize: +el.textSize.value, textColor: ui.textColor,
 });
 
-function parseEmojis(s) {
-  const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  const list = [...seg.segment(s)].map(x => x.segment).filter(g => /\p{Extended_Pictographic}/u.test(g));
-  return list.length ? list.slice(0, 3) : ['😀'];
+/** Aplica una máscara (su canal alfa) a la foto original. */
+function applyMask(original, mask) {
+  const c = makeCanvas(original.width, original.height);
+  const x = c.getContext('2d');
+  x.drawImage(original, 0, 0);
+  x.globalCompositeOperation = 'destination-in';
+  x.drawImage(mask, 0, 0);
+  return c;
 }
 
 async function loadImage(file) {
@@ -72,7 +84,7 @@ function render() {
   if (state.mode === 'photo') {
     const { original, cut } = state.photo;
     if (!original) return;
-    compose(el.preview, el.useCut.checked && cut ? cut : original, opts());
+    compose(el.preview, ui.useCut && cut ? cut : original, opts());
     scheduleInfo();
   } else if (state.mode === 'video' && state.video.frames) {
     // la animación se reproduce sola; aquí solo refrescamos el fotograma actual
@@ -110,29 +122,34 @@ el.filePhoto.addEventListener('change', async () => {
   if (!file) return;
   stopPlay(); showError('');
   state.mode = 'photo';
-  state.photo = { original: null, cut: null };
-  el.videoCtl.hidden = true; el.cutRow.hidden = false;
+  state.photo = { original: null, cut: null, mask: null, subjects: [] };
   el.empty.hidden = true;
   showBusy('Preparando foto…');
   try {
     state.photo.original = await loadImage(file);
-    el.useCut.checked = true;
+    setCut(true);
     render();
     showBusy('Recortando…');
     const t0 = performance.now();
-    const cut = await cutout(state.photo.original, showBusy);
-    if (!opaqueBounds(cut)) throw new Error('no he encontrado ningún sujeto');
+    const { cut, subjects } = await analyze(state.photo.original, showBusy);
+    console.log(`recorte en ${Math.round(performance.now() - t0)} ms · ${subjects.length} objetos`);
+    state.photo.subjects = subjects.map(s => ({ ...s, on: true }));
+    state.photo.mask = cut;
     state.photo.cut = cut;
-    console.log(`recorte en ${Math.round(performance.now() - t0)} ms`);
+    if (!opaqueBounds(cut)) {
+      setCut(false);
+      showError('No he encontrado ningún objeto: recórtalo a mano con ✏️');
+    }
+    updateCutInfo();
     render();
   } catch (e) {
     console.error(e);
-    el.useCut.checked = false;
+    setCut(false);
     showError('No he podido recortar: ' + (e.message || e));
     if (state.photo.original) render();
   } finally {
     hideBusy();
-    el.controls.hidden = !state.photo.original;
+    if (state.photo.original) showControls('photo');
     await refreshPackSelect();
   }
 });
@@ -168,9 +185,7 @@ el.fileVideo.addEventListener('change', async () => {
     // Muestra el primer fotograma tal cual
     const [first] = await extractFrames(v, 0, 0.2, 10, 512);
     compose(el.preview, first, opts(), { x: 0, y: 0, w: first.width, h: first.height });
-    el.videoCtl.hidden = false;
-    el.cutRow.hidden = true;
-    el.controls.hidden = false;
+    showControls('video');
     el.info.textContent = 'Elige el trozo y pulsa «Generar animación»';
     await refreshPackSelect();
   } catch (e) {
@@ -189,7 +204,7 @@ el.vGen.addEventListener('click', async () => {
   stopPlay(); showError('');
   el.vGen.disabled = true;
   try {
-    const fps = +el.vFps.value;
+    const fps = ui.fps;
     const raw = await extractFrames(v, +el.vStart.value, +el.vDur.value, fps, 512,
       (i, n) => showBusy(`Leyendo fotogramas ${i}/${n}…`));
     let frames = raw, box;
@@ -218,9 +233,94 @@ el.vGen.addEventListener('click', async () => {
 });
 
 // ---------- Controles comunes ----------
-for (const c of [el.useCut, el.border, el.borderW, el.textPos, el.textSize, el.text]) {
-  c.addEventListener('input', render);
+function showPanel(name) {
+  document.querySelectorAll('.tool').forEach(t => t.classList.toggle('active', t.dataset.panel === name));
+  document.querySelectorAll('.panel').forEach(p => (p.hidden = p.dataset.panel !== name));
 }
+function showControls(mode) {
+  el.controls.hidden = false;
+  el.source.classList.add('compact');
+  document.querySelector('.tool[data-panel="cut"]').hidden = mode !== 'photo';
+  document.querySelector('.tool[data-panel="video"]').hidden = mode !== 'video';
+  showPanel(mode === 'photo' ? 'cut' : 'video');
+}
+document.querySelectorAll('.tool').forEach(t => t.addEventListener('click', () => showPanel(t.dataset.panel)));
+
+/** Botones segmentados y muestras de color: marcan uno y avisan del valor. */
+function choice(container, attr, onPick) {
+  container.addEventListener('click', e => {
+    const b = e.target.closest(`button[${attr}]`);
+    if (!b) return;
+    container.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    onPick(b.getAttribute(attr));
+    render();
+  });
+}
+function setCut(on) {
+  ui.useCut = on;
+  el.cutSeg.querySelectorAll('button').forEach(b => b.classList.toggle('on', (b.dataset.v === 'on') === on));
+}
+choice(el.cutSeg, 'data-v', v => (ui.useCut = v === 'on'));
+choice(el.fpsSeg, 'data-v', v => (ui.fps = +v));
+choice(el.borderColors, 'data-c', v => (ui.borderColor = v));
+choice(el.textPosSeg, 'data-v', v => (ui.textPos = v));
+choice(el.textColors, 'data-c', v => (ui.textColor = v));
+
+const sliderLabel = (input, out) => input.addEventListener('input', () => { out.textContent = input.value; render(); });
+sliderLabel(el.borderW, el.borderWLbl);
+sliderLabel(el.textSize, el.textSizeLbl);
+el.text.addEventListener('input', render);
+
+// Emojis: de 1 a 3
+function renderEmojis() {
+  el.emojiGrid.innerHTML = '';
+  for (const e of EMOJIS) {
+    const b = document.createElement('button');
+    b.textContent = e;
+    b.classList.toggle('on', ui.emojis.includes(e));
+    b.addEventListener('click', () => {
+      if (ui.emojis.includes(e)) {
+        if (ui.emojis.length > 1) ui.emojis = ui.emojis.filter(x => x !== e);
+        else return toast('El sticker necesita al menos 1 emoji');
+      } else {
+        if (ui.emojis.length >= 3) ui.emojis.shift();
+        ui.emojis.push(e);
+      }
+      renderEmojis();
+    });
+    el.emojiGrid.append(b);
+  }
+  el.emojiIcon.textContent = ui.emojis[0];
+}
+renderEmojis();
+
+// ---------- Editor de recorte ----------
+function updateCutInfo() {
+  const subs = state.photo.subjects;
+  const on = subs.filter(s => s.on).length;
+  el.cutInfo.textContent = subs.length
+    ? `${subs.length} ${subs.length === 1 ? 'objeto detectado' : 'objetos detectados'} · ${on} en el sticker`
+    : 'Sin objetos detectados: usa el pincel o el lazo';
+}
+
+el.openEditor.addEventListener('click', async () => {
+  const p = state.photo;
+  if (!p.original) return;
+  stopPlay();
+  // Si aún no hay máscara (no recortó), empezamos con la foto entera
+  let mask = p.mask;
+  if (!mask) { mask = makeCanvas(p.original.width, p.original.height); mask.getContext('2d').fillRect(0, 0, mask.width, mask.height); }
+  const res = await openEditor({ original: p.original, subjects: p.subjects, mask });
+  if (!res) return;
+  p.mask = res.mask;
+  p.subjects.forEach((s, i) => (s.on = res.on[i]));
+  p.cut = applyMask(p.original, res.mask);
+  if (!opaqueBounds(p.cut)) { showError('El recorte ha quedado vacío'); }
+  else showError('');
+  setCut(true);
+  updateCutInfo();
+  render();
+});
 
 // ---------- Exportar ----------
 async function buildSticker() {
@@ -307,7 +407,7 @@ el.addToPack.addEventListener('click', async () => {
     showBusy('Preparando sticker…');
     const { blob, preview, animated } = await buildSticker();
     if (pack.animated !== animated) throw new Error('Ese pack es de otro tipo (estático/animado)');
-    await packs.addSticker(pack, blob, parseEmojis(el.emojis.value), preview);
+    await packs.addSticker(pack, blob, [...ui.emojis], preview);
     await refreshPackSelect(pack.identifier);
     const n = pack.stickers.length;
     toast(n < packs.MIN_STICKERS
@@ -381,4 +481,4 @@ async function renderPacks() {
 prepare().catch(() => {});
 
 // Solo para pruebas automáticas
-window.__stickers = { state, packs, buildSticker, renderPacks };
+window.__stickers = { state, ui, packs, buildSticker, renderPacks };
