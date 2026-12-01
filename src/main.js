@@ -1,45 +1,53 @@
-import { removeBackground } from '@imgly/background-removal';
 import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
+import { SIZE, makeCanvas, compose, opaqueBounds, unionBox } from './compose.js';
+import { cutout, prepare } from './segment.js';
+import { encodeStatic, encodeAnimated, ANIMATED_MAX_MS } from './webp.js';
+import { loadVideo, extractFrames } from './video.js';
+import * as packs from './packs.js';
 
-// ---------- Ajustes ----------
-const SIZE = 512;                 // WhatsApp: exactamente 512x512
-const MAX_BYTES = 100 * 1000;     // WhatsApp: estático ≤ 100 KB (dejamos margen)
-const MAX_INPUT = 1600;           // reducimos fotos grandes antes del recorte (velocidad/memoria)
-const QUALITIES = [0.92, 0.85, 0.78, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1];
-
-// Modelo y runtime van dentro de la app (www/bg) → funciona sin internet
-const BG_CONFIG = {
-  publicPath: new URL('bg/', location.href).href,
-  model: 'isnet_quint8',
-  output: { format: 'image/png' },
-};
+const MAX_INPUT = 1600; // reducimos fotos enormes antes del recorte
 
 // ---------- DOM ----------
 const $ = id => document.getElementById(id);
-const els = {
-  file: $('file'), preview: $('preview'), empty: $('empty'), busy: $('busy'), busyText: $('busyText'),
-  controls: $('controls'), useCut: $('useCut'), border: $('border'), borderW: $('borderW'),
-  text: $('text'), textPos: $('textPos'), textSize: $('textSize'),
-  info: $('info'), save: $('save'), error: $('error'),
+const el = Object.fromEntries([
+  'preview', 'empty', 'busy', 'busyText', 'filePhoto', 'fileVideo',
+  'videoCtl', 'vStart', 'vStartLbl', 'vDur', 'vDurLbl', 'vFps', 'vCut', 'vGen',
+  'controls', 'cutRow', 'useCut', 'border', 'borderW', 'text', 'textPos', 'textSize', 'emojis',
+  'info', 'packSel', 'newPack', 'addToPack', 'share', 'error', 'packList', 'toast',
+  'view-create', 'view-packs',
+].map(id => [id, $(id)]));
+
+const state = {
+  mode: null,                         // 'photo' | 'video'
+  photo: { original: null, cut: null },
+  video: { el: null, frames: null, box: null, frameMs: 100 },
+  infoTimer: 0, playTimer: 0, playIdx: 0,
 };
-const ctx = els.preview.getContext('2d');
 
-const state = { original: null, cut: null, lastBlob: null, encodeTimer: 0 };
+// ---------- Utilidades UI ----------
+const fmt = n => n.toFixed(1).replace('.', ',');
+function showBusy(t) { el.busyText.textContent = t; el.busy.hidden = false; }
+function hideBusy() { el.busy.hidden = true; }
+function showError(m) { el.error.textContent = m || ''; el.error.hidden = !m; }
+let toastTimer = 0;
+function toast(msg, ms = 3500) {
+  el.toast.textContent = msg; el.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.toast.hidden = true), ms);
+}
+const opts = () => ({
+  border: el.border.checked, borderW: +el.borderW.value,
+  text: el.text.value, textPos: el.textPos.value, textSize: +el.textSize.value,
+});
 
-// ---------- Utilidades ----------
-function showBusy(text) { els.busyText.textContent = text; els.busy.hidden = false; }
-function hideBusy() { els.busy.hidden = true; }
-function showError(msg) { els.error.textContent = msg; els.error.hidden = !msg; }
-
-function makeCanvas(w, h) {
-  const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  return c;
+function parseEmojis(s) {
+  const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const list = [...seg.segment(s)].map(x => x.segment).filter(g => /\p{Extended_Pictographic}/u.test(g));
+  return list.length ? list.slice(0, 3) : ['😀'];
 }
 
-// Carga la foto respetando la orientación EXIF y la reduce si es enorme
 async function loadImage(file) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
   const scale = Math.min(1, MAX_INPUT / Math.max(bmp.width, bmp.height));
@@ -49,212 +57,328 @@ async function loadImage(file) {
   return c;
 }
 
-function canvasToBlob(canvas, type, quality) {
-  return new Promise((res, rej) =>
-    canvas.toBlob(b => (b ? res(b) : rej(new Error('No se pudo codificar'))), type, quality));
-}
+// ---------- Pestañas ----------
+document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === b));
+  el['view-create'].hidden = b.dataset.tab !== 'create';
+  el['view-packs'].hidden = b.dataset.tab !== 'packs';
+  if (b.dataset.tab === 'packs') renderPacks();
+}));
 
-// Caja mínima con píxeles visibles (para quitar el aire transparente del recorte)
-function opaqueBounds(canvas) {
-  const { width: w, height: h } = canvas;
-  const data = canvas.getContext('2d').getImageData(0, 0, w, h).data;
-  let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (data[(y * w + x) * 4 + 3] > 16) {
-        if (x < x0) x0 = x; if (x > x1) x1 = x;
-        if (y < y0) y0 = y; if (y > y1) y1 = y;
-      }
-    }
-  }
-  if (x1 < 0) return null; // todo transparente
-  return { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
-}
+// ---------- Vista previa ----------
+function stopPlay() { clearInterval(state.playTimer); state.playTimer = 0; }
 
-// ---------- Recorte con IA ----------
-async function cutout(srcCanvas) {
-  const input = await canvasToBlob(srcCanvas, 'image/png');
-  const blob = await removeBackground(input, {
-    ...BG_CONFIG,
-    progress: (key, cur, total) => {
-      if (key.startsWith('fetch:') && total) showBusy(`Cargando modelo… ${Math.round((cur / total) * 100)}%`);
-      else if (key.startsWith('compute:')) showBusy('Recortando…');
-    },
-  });
-  const bmp = await createImageBitmap(blob);
-  const c = makeCanvas(bmp.width, bmp.height);
-  c.getContext('2d').drawImage(bmp, 0, 0);
-  bmp.close?.();
-  return c;
-}
-
-// ---------- Composición del sticker ----------
 function render() {
-  const src = els.useCut.checked && state.cut ? state.cut : state.original;
-  if (!src) return;
-
-  const text = els.text.value.trim();
-  const textSize = +els.textSize.value;
-  const bw = els.border.checked ? +els.borderW.value : 0;
-  const margin = bw + 6;
-  const band = text ? Math.round(textSize * 1.15) : 0;
-
-  // 1) Sujeto recortado y escalado al hueco disponible
-  const box = opaqueBounds(src) ?? { x: 0, y: 0, w: src.width, h: src.height };
-  const availW = SIZE - 2 * margin;
-  const availH = SIZE - 2 * margin - band;
-  const s = Math.min(availW / box.w, availH / box.h);
-  const dw = box.w * s, dh = box.h * s;
-  const dx = (SIZE - dw) / 2;
-  const top = text && els.textPos.value === 'top' ? margin + band : margin;
-  const dy = top + (availH - dh) / 2;
-
-  const subject = makeCanvas(SIZE, SIZE);
-  const sctx = subject.getContext('2d', { willReadFrequently: true });
-  sctx.imageSmoothingQuality = 'high';
-  sctx.drawImage(src, box.x, box.y, box.w, box.h, dx, dy, dw, dh);
-
-  ctx.clearRect(0, 0, SIZE, SIZE);
-
-  // 2) Borde: silueta blanca "engordada" dibujándola desplazada en círculo
-  if (bw > 0) {
-    // Silueta con alfa "duro" (umbral) para que el borde salga limpio y no difuminado
-    const sil = makeCanvas(SIZE, SIZE);
-    const silCtx = sil.getContext('2d');
-    const img = sctx.getImageData(0, 0, SIZE, SIZE);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      const on = d[i + 3] > 100;
-      d[i] = d[i + 1] = d[i + 2] = 255;
-      d[i + 3] = on ? 255 : 0;
-    }
-    silCtx.putImageData(img, 0, 0);
-    const steps = 32;
-    for (let i = 0; i < steps; i++) {
-      const a = (i / steps) * Math.PI * 2;
-      ctx.drawImage(sil, Math.cos(a) * bw, Math.sin(a) * bw);
-    }
+  if (state.mode === 'photo') {
+    const { original, cut } = state.photo;
+    if (!original) return;
+    compose(el.preview, el.useCut.checked && cut ? cut : original, opts());
+    scheduleInfo();
+  } else if (state.mode === 'video' && state.video.frames) {
+    // la animación se reproduce sola; aquí solo refrescamos el fotograma actual
+    drawVideoFrame();
   }
-
-  // 3) Sujeto encima
-  ctx.drawImage(subject, 0, 0);
-
-  // 4) Texto estilo meme
-  if (text) {
-    let size = textSize;
-    const font = sz => `900 ${sz}px "Arial Black", Impact, Roboto, system-ui, sans-serif`;
-    ctx.font = font(size);
-    while (ctx.measureText(text).width > SIZE - 24 && size > 18) ctx.font = font(--size);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = Math.max(4, size * 0.18);
-    ctx.strokeStyle = '#000';
-    ctx.fillStyle = '#fff';
-    const y = els.textPos.value === 'top' ? margin + band / 2 : SIZE - margin - band / 2;
-    ctx.strokeText(text, SIZE / 2, y);
-    ctx.fillText(text, SIZE / 2, y);
-  }
-
-  scheduleEncode();
 }
 
-// ---------- Exportar WebP ≤ 100 KB ----------
-async function encodeSticker() {
-  for (const q of QUALITIES) {
-    const blob = await canvasToBlob(els.preview, 'image/webp', q);
-    if (blob.type !== 'image/webp') throw new Error('Este navegador no sabe generar WebP');
-    if (blob.size <= MAX_BYTES) return { blob, q };
-  }
-  throw new Error('No consigo bajar de 100 KB');
+function drawVideoFrame() {
+  const v = state.video;
+  compose(el.preview, v.frames[state.playIdx % v.frames.length], opts(), v.box);
 }
 
-function scheduleEncode() {
-  clearTimeout(state.encodeTimer);
-  state.lastBlob = null;
-  els.info.textContent = 'Calculando tamaño…';
-  state.encodeTimer = setTimeout(async () => {
+function startPlay() {
+  stopPlay();
+  state.playIdx = 0;
+  state.playTimer = setInterval(() => { state.playIdx++; drawVideoFrame(); }, state.video.frameMs);
+  drawVideoFrame();
+}
+
+function scheduleInfo() {
+  clearTimeout(state.infoTimer);
+  el.info.textContent = 'Calculando tamaño…';
+  state.infoTimer = setTimeout(async () => {
     try {
-      const { blob, q } = await encodeSticker();
-      state.lastBlob = blob;
-      els.info.textContent = `512×512 · WebP · ${(blob.size / 1000).toFixed(0)} KB (calidad ${Math.round(q * 100)}%)`;
-    } catch (e) {
-      els.info.textContent = '';
-      showError(e.message);
-    }
-  }, 250);
+      const { blob, q } = await encodeStatic(el.preview);
+      el.info.textContent = `512×512 · WebP · ${Math.round(blob.size / 1024)} KB (calidad ${Math.round(q * 100)}%)`;
+    } catch (e) { el.info.textContent = ''; showError(e.message); }
+  }, 300);
 }
 
-function blobToBase64(blob) {
-  return new Promise((res, rej) => {
-    const r = new FileReader();
-    r.onload = () => res(String(r.result).split(',')[1]);
-    r.onerror = rej;
-    r.readAsDataURL(blob);
-  });
-}
-
-async function saveSticker() {
-  showError('');
-  const blob = state.lastBlob ?? (await encodeSticker()).blob;
-  const name = `sticker-${Date.now()}.webp`;
-
-  if (Capacitor.isNativePlatform()) {
-    const { uri } = await Filesystem.writeFile({
-      path: name,
-      data: await blobToBase64(blob),
-      directory: Directory.Cache,
-    });
-    await Share.share({ title: 'Sticker', files: [uri] });
-  } else {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  }
-}
-
-// ---------- Eventos ----------
-els.file.addEventListener('change', async () => {
-  const file = els.file.files?.[0];
-  els.file.value = '';
+// ---------- Foto ----------
+el.filePhoto.addEventListener('change', async () => {
+  const file = el.filePhoto.files?.[0];
+  el.filePhoto.value = '';
   if (!file) return;
-  showError('');
-  els.empty.hidden = true;
-  els.save.disabled = true;
+  stopPlay(); showError('');
+  state.mode = 'photo';
+  state.photo = { original: null, cut: null };
+  el.videoCtl.hidden = true; el.cutRow.hidden = false;
+  el.empty.hidden = true;
   showBusy('Preparando foto…');
   try {
-    state.original = await loadImage(file);
-    state.cut = null;
-    els.useCut.checked = true;
-    render(); // se ve la foto mientras recorta
+    state.photo.original = await loadImage(file);
+    el.useCut.checked = true;
+    render();
     showBusy('Recortando…');
-    state.cut = await cutout(state.original);
+    const t0 = performance.now();
+    const cut = await cutout(state.photo.original, showBusy);
+    if (!opaqueBounds(cut)) throw new Error('no he encontrado ningún sujeto');
+    state.photo.cut = cut;
+    console.log(`recorte en ${Math.round(performance.now() - t0)} ms`);
     render();
   } catch (e) {
     console.error(e);
-    els.useCut.checked = false;
+    el.useCut.checked = false;
     showError('No he podido recortar: ' + (e.message || e));
-    if (state.original) render();
+    if (state.photo.original) render();
   } finally {
     hideBusy();
-    els.controls.hidden = !state.original;
-    els.save.disabled = !state.original;
+    el.controls.hidden = !state.photo.original;
+    await refreshPackSelect();
   }
 });
 
-for (const el of [els.useCut, els.border, els.borderW, els.textPos, els.textSize]) {
-  el.addEventListener('input', render);
+// ---------- Vídeo ----------
+function updateVideoLabels() {
+  const v = state.video.el;
+  if (!v) return;
+  const maxDur = Math.min(8, ANIMATED_MAX_MS / 1000, v.duration);
+  el.vDur.max = String(Math.max(1, Math.floor(maxDur * 2) / 2));
+  el.vStart.max = String(Math.max(0, v.duration - +el.vDur.value).toFixed(1));
+  if (+el.vStart.value > +el.vStart.max) el.vStart.value = el.vStart.max;
+  el.vStartLbl.textContent = `${fmt(+el.vStart.value)} s`;
+  el.vDurLbl.textContent = `${fmt(+el.vDur.value)} s`;
 }
-els.text.addEventListener('input', render);
 
-els.save.addEventListener('click', async () => {
-  els.save.disabled = true;
-  try { await saveSticker(); }
-  catch (e) { if (!/cancel/i.test(e.message || '')) showError('No se pudo guardar: ' + (e.message || e)); }
-  finally { els.save.disabled = false; }
+el.fileVideo.addEventListener('change', async () => {
+  const file = el.fileVideo.files?.[0];
+  el.fileVideo.value = '';
+  if (!file) return;
+  stopPlay(); showError('');
+  if (state.video.el) URL.revokeObjectURL(state.video.el.src);
+  state.mode = 'video';
+  state.video = { el: null, frames: null, box: null, frameMs: 100 };
+  el.empty.hidden = true;
+  showBusy('Abriendo vídeo…');
+  try {
+    const v = await loadVideo(file);
+    state.video.el = v;
+    el.vStart.value = '0';
+    el.vDur.value = String(Math.min(3, Math.floor(v.duration * 2) / 2 || 1));
+    updateVideoLabels();
+    // Muestra el primer fotograma tal cual
+    const [first] = await extractFrames(v, 0, 0.2, 10, 512);
+    compose(el.preview, first, opts(), { x: 0, y: 0, w: first.width, h: first.height });
+    el.videoCtl.hidden = false;
+    el.cutRow.hidden = true;
+    el.controls.hidden = false;
+    el.info.textContent = 'Elige el trozo y pulsa «Generar animación»';
+    await refreshPackSelect();
+  } catch (e) {
+    showError(e.message || String(e));
+  } finally {
+    hideBusy();
+  }
 });
 
-// Expuesto solo para pruebas automáticas
-window.__stickers = { state, render, encodeSticker, cutout, loadImage };
+el.vStart.addEventListener('input', updateVideoLabels);
+el.vDur.addEventListener('input', updateVideoLabels);
+
+el.vGen.addEventListener('click', async () => {
+  const v = state.video.el;
+  if (!v) return;
+  stopPlay(); showError('');
+  el.vGen.disabled = true;
+  try {
+    const fps = +el.vFps.value;
+    const raw = await extractFrames(v, +el.vStart.value, +el.vDur.value, fps, 512,
+      (i, n) => showBusy(`Leyendo fotogramas ${i}/${n}…`));
+    let frames = raw, box;
+    if (el.vCut.checked) {
+      frames = [];
+      const t0 = performance.now();
+      for (let i = 0; i < raw.length; i++) {
+        showBusy(`Recortando fotograma ${i + 1}/${raw.length}…`);
+        frames.push(await cutout(raw[i], showBusy));
+      }
+      console.log(`recorte vídeo: ${Math.round(performance.now() - t0)} ms`);
+      box = unionBox(frames.map(opaqueBounds));
+      if (!box) { frames = raw; showError('No he encontrado sujeto en el vídeo: va sin recortar'); }
+    }
+    state.video.frames = frames;
+    state.video.box = box ?? { x: 0, y: 0, w: raw[0].width, h: raw[0].height };
+    state.video.frameMs = Math.round(1000 / fps);
+    el.info.textContent = `${frames.length} fotogramas · ${fmt(frames.length * state.video.frameMs / 1000)} s · el tamaño final se ajusta al guardar`;
+    startPlay();
+  } catch (e) {
+    showError(e.message || String(e));
+  } finally {
+    hideBusy();
+    el.vGen.disabled = false;
+  }
+});
+
+// ---------- Controles comunes ----------
+for (const c of [el.useCut, el.border, el.borderW, el.textPos, el.textSize, el.text]) {
+  c.addEventListener('input', render);
+}
+
+// ---------- Exportar ----------
+async function buildSticker() {
+  if (state.mode === 'photo') {
+    if (!state.photo.original) throw new Error('Primero elige una foto');
+    const { blob } = await encodeStatic(el.preview);
+    const preview = makeCanvas(SIZE, SIZE);
+    preview.getContext('2d').drawImage(el.preview, 0, 0);
+    return { blob, preview, animated: false };
+  }
+  const v = state.video;
+  if (!v.frames) throw new Error('Primero pulsa «Generar animación»');
+  const o = opts();
+  const composed = v.frames.map(f => compose(makeCanvas(SIZE, SIZE), f, o, v.box));
+  const res = await encodeAnimated(composed, v.frameMs, showBusy);
+  el.info.textContent = `Animado · ${res.frames} fotogramas · ${Math.round(res.blob.size / 1024)} KB (calidad ${Math.round(res.q * 100)}%)`;
+  return { blob: res.blob, preview: composed[0], animated: true };
+}
+
+const blobToBase64 = blob => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(String(r.result).split(',')[1]);
+  r.onerror = rej;
+  r.readAsDataURL(blob);
+});
+
+el.share.addEventListener('click', async () => {
+  el.share.disabled = true; showError('');
+  try {
+    showBusy('Preparando…');
+    const { blob } = await buildSticker();
+    hideBusy();
+    const name = `sticker-${Date.now()}.webp`;
+    if (Capacitor.isNativePlatform()) {
+      const { uri } = await Filesystem.writeFile({ path: name, data: await blobToBase64(blob), directory: Directory.Cache });
+      await Share.share({ title: 'Sticker', files: [uri] });
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    }
+  } catch (e) {
+    if (!/cancel/i.test(e.message || '')) showError(e.message || String(e));
+  } finally { hideBusy(); el.share.disabled = false; }
+});
+
+// ---------- Packs: selector en el editor ----------
+async function refreshPackSelect(selectId) {
+  const animated = state.mode === 'video';
+  const list = (await packs.listPacks()).filter(p => p.animated === animated);
+  const keep = selectId ?? el.packSel.value;
+  el.packSel.innerHTML = '';
+  for (const p of list) {
+    const o = document.createElement('option');
+    o.value = p.identifier;
+    o.textContent = `${p.name} (${p.stickers.length}/${packs.MAX_STICKERS})`;
+    el.packSel.append(o);
+  }
+  if (!list.length) {
+    const o = document.createElement('option');
+    o.value = ''; o.textContent = animated ? 'Sin packs animados: crea uno →' : 'Sin packs: crea uno →';
+    el.packSel.append(o);
+  }
+  if (list.some(p => p.identifier === keep)) el.packSel.value = keep;
+}
+
+async function askNewPack() {
+  const animated = state.mode === 'video';
+  const name = prompt(animated ? 'Nombre del pack animado:' : 'Nombre del pack:', animated ? 'Mis animados' : 'Mis stickers');
+  if (!name || !name.trim()) return null;
+  const p = await packs.createPack(name, animated);
+  await refreshPackSelect(p.identifier);
+  return p;
+}
+
+el.newPack.addEventListener('click', () => askNewPack().catch(e => showError(e.message)));
+
+el.addToPack.addEventListener('click', async () => {
+  el.addToPack.disabled = true; showError('');
+  try {
+    let pack = (await packs.listPacks()).find(p => p.identifier === el.packSel.value);
+    if (!pack) pack = await askNewPack();
+    if (!pack) return;
+    showBusy('Preparando sticker…');
+    const { blob, preview, animated } = await buildSticker();
+    if (pack.animated !== animated) throw new Error('Ese pack es de otro tipo (estático/animado)');
+    await packs.addSticker(pack, blob, parseEmojis(el.emojis.value), preview);
+    await refreshPackSelect(pack.identifier);
+    const n = pack.stickers.length;
+    toast(n < packs.MIN_STICKERS
+      ? `Añadido a «${pack.name}» (${n}). Faltan ${packs.MIN_STICKERS - n} para poder pasarlo a WhatsApp`
+      : `Añadido a «${pack.name}» (${n}/${packs.MAX_STICKERS}). Ve a «Mis packs» para mandarlo a WhatsApp`);
+  } catch (e) {
+    showError(e.message || String(e));
+  } finally { hideBusy(); el.addToPack.disabled = false; }
+});
+
+// ---------- Pestaña "Mis packs" ----------
+async function renderPacks() {
+  const list = await packs.listPacks();
+  el.packList.innerHTML = '';
+  if (!list.length) {
+    el.packList.innerHTML = '<p class="empty-packs">Aún no tienes packs. Crea un sticker y añádelo a un pack.</p>';
+    return;
+  }
+  for (const p of list) {
+    const card = document.createElement('section');
+    card.className = 'pack';
+    const n = p.stickers.length;
+    const st = await packs.waStatus(p);
+    card.innerHTML = `
+      <h2>${p.stickers.length ? `<img alt="" data-tray>` : ''}<span></span></h2>
+      <div class="meta">${p.animated ? '🎬 Animado' : '🖼️ Estático'} · ${n}/${packs.MAX_STICKERS}
+        ${st.added ? ' · <span class="ok">✓ En WhatsApp</span>' : ''}</div>
+      <div class="grid"></div>
+      <button class="btn primary" data-act="wa"></button>
+      <button class="btn" data-act="del">🗑️ Borrar pack</button>`;
+    card.querySelector('h2 span').textContent = p.name;
+    if (n) packs.fileUrl(p, p.tray).then(u => (card.querySelector('[data-tray]').src = u));
+    const grid = card.querySelector('.grid');
+    for (const s of p.stickers) {
+      const img = document.createElement('img');
+      img.alt = s.emojis.join('');
+      packs.fileUrl(p, s.file).then(u => (img.src = u));
+      img.addEventListener('click', async () => {
+        if (!confirm('¿Borrar este sticker del pack?')) return;
+        await packs.removeSticker(p, s.file);
+        renderPacks();
+      });
+      grid.append(img);
+    }
+    const wa = card.querySelector('[data-act="wa"]');
+    if (n < packs.MIN_STICKERS) {
+      wa.disabled = true;
+      wa.textContent = `Faltan ${packs.MIN_STICKERS - n} stickers para WhatsApp`;
+    } else {
+      wa.textContent = st.added ? '🔄 Actualizar en WhatsApp' : '➕ Añadir a WhatsApp';
+    }
+    wa.addEventListener('click', async () => {
+      try {
+        const r = await packs.addToWhatsApp(p);
+        toast(r.added ? '¡Pack añadido a WhatsApp! 🎉' : 'No se añadió');
+        renderPacks();
+      } catch (e) {
+        toast(e.code === 'VALIDATION' ? 'WhatsApp lo rechazó: ' + e.message : (e.message || String(e)), 6000);
+      }
+    });
+    card.querySelector('[data-act="del"]').addEventListener('click', async () => {
+      if (!confirm(`¿Borrar el pack «${p.name}» y sus ${n} stickers?`)) return;
+      await packs.deletePack(p);
+      renderPacks();
+    });
+    el.packList.append(card);
+  }
+}
+
+// Arranque: en la app, que Play Services vaya preparando el modelo en segundo plano
+prepare().catch(() => {});
+
+// Solo para pruebas automáticas
+window.__stickers = { state, packs, buildSticker, renderPacks };

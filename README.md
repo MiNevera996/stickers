@@ -1,20 +1,31 @@
 # Stickers 🧩
 
-App Android para crear stickers de WhatsApp a partir de fotos, con recorte automático por IA. El recorte funciona sin internet porque el modelo va dentro del APK.
+App Android para crear stickers de WhatsApp a partir de fotos y vídeos, con recorte automático por IA y packs que se añaden a WhatsApp.
 
-**v1:** foto → recorte automático → borde blanco + texto → WebP 512×512 de ≤100 KB → compartir.
+**v2:**
+- Foto → recorte → borde + texto → WebP estático 512×512 ≤100 KB
+- Vídeo → trozo de hasta 8 s → recorte fotograma a fotograma (opcional) → WebP animado ≤500 KB
+- Packs (3–30 stickers, estáticos o animados) → «Añadir a WhatsApp»
 
 ## Cómo funciona
 
-- **Recorte:** [@imgly/background-removal](https://github.com/imgly/background-removal-js) con el modelo ISNet cuantizado (~44 MB) sobre ONNX Runtime en WebAssembly. Todo se calcula en el móvil.
+- **Recorte:** ML Kit Subject Segmentation de Google (nativo y rápido; Play Services descarga el modelo la primera vez). Plan B y modo navegador: [@imgly/background-removal](https://github.com/imgly/background-removal-js) en WebAssembly.
+- **WebP animado:** cada fotograma se codifica como WebP normal y se empaquetan a mano en el contenedor RIFF animado (`src/webp.js`).
+- **WhatsApp:** `StickerContentProvider` (nativo) sirve a WhatsApp los packs guardados en `files/packs/<id>/`; `WhatsAppPlugin` lanza el diálogo «Añadir pack».
 - **App:** HTML/JS normal (`src/main.js` → `www/app.js` con esbuild) metido en Android con **Capacitor 9**.
 - **APK:** lo compila GitHub Actions en cada push a `main` y lo publica en *Releases*.
 
 ```
-src/main.js              ← lógica del editor (aquí se programa)
+src/main.js              ← interfaz y flujo
+src/compose.js           ← dibuja el sticker (borde, texto)
+src/segment.js           ← recorte (ML Kit / IMG.LY)
+src/webp.js              ← WebP estático y animado
+src/video.js             ← fotogramas de vídeo
+src/packs.js             ← packs en el almacenamiento de la app
 www/index.html, style.css
-scripts/prepare-bg.mjs   ← copia modelo + runtime a www/bg (no se sube al repo)
-android/                 ← proyecto nativo (Capacitor)
+scripts/prepare-bg.mjs   ← modelo IMG.LY local para desarrollo (opcional)
+android/app/src/main/java/com/alfredo/stickers/
+    SegmenterPlugin.java, WhatsAppPlugin.java, StickerContentProvider.java
 .github/workflows/       ← build del APK
 ```
 
@@ -65,12 +76,11 @@ Tarda unos 5 minutos. El APK aparece en **Releases** (`stickers-v1.0.N.apk`).
 Requiere Node 24.
 ```bash
 npm ci
-npm run bg       # modelo a www/bg (solo la primera vez)
-npm run build    # src/main.js → www/app.js
+npm run build    # src/*.js → www/app.js
 npm run serve    # http://localhost:8080 en el navegador
 ```
 En el navegador, "Guardar" descarga el `.webp`; en la app abre el menú de compartir.
 
-## Próximas versiones
-- v2: añadir a WhatsApp como pack (ContentProvider nativo), retocar la máscara a mano, varios packs
-- v3: vídeo → sticker animado (≤500 KB)
+## Próximas ideas
+- Retocar la máscara a mano (goma/pincel)
+- Stickers con sonido: cuando WhatsApp publique el formato para apps externas

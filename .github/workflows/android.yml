@@ -28,9 +28,8 @@ jobs:
       - name: Dependencias
         run: npm ci
 
-      - name: Modelo de recorte + bundle web + sync Capacitor
+      - name: Bundle web + sync Capacitor
         run: |
-          npm run bg
           npm run build
           npx cap sync android
 
@@ -53,17 +52,17 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/stickers-v1.0.${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/stickers-v2.0.${{ github.run_number }}.apk"
 
       - uses: actions/upload-artifact@v4
         with:
           name: stickers-apk
-          path: stickers-v1.0.${{ github.run_number }}.apk
+          path: stickers-v2.0.${{ github.run_number }}.apk
 
       - name: Publicar en Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Stickers v1.0.${{ github.run_number }}
-          files: stickers-v1.0.${{ github.run_number }}.apk
+          tag_name: v2.0.${{ github.run_number }}
+          name: Stickers v2.0.${{ github.run_number }}
+          files: stickers-v2.0.${{ github.run_number }}.apk
           make_latest: true

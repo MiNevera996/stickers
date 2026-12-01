@@ -1,12 +1,12 @@
 {
   "name": "stickers",
-  "version": "1.0.0",
-  "description": "App Android para crear stickers de WhatsApp con recorte automático",
+  "version": "2.0.0",
+  "description": "App Android para crear stickers de WhatsApp con recorte autom\u00e1tico",
   "scripts": {
     "bg": "node scripts/prepare-bg.mjs",
     "build": "esbuild src/main.js --bundle --format=esm --target=chrome100 --outfile=www/app.js",
     "serve": "npx http-server www -p 8080 -c-1",
-    "sync": "npm run bg && npm run build && npx cap sync android"
+    "sync": "npm run build && npx cap sync android"
   },
   "license": "AGPL-3.0-only",
   "dependencies": {
