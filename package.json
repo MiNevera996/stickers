@@ -4,7 +4,7 @@
   "description": "App Android para crear stickers de WhatsApp con recorte autom\u00e1tico",
   "scripts": {
     "bg": "node scripts/prepare-bg.mjs",
-    "build": "esbuild src/main.js --bundle --format=esm --target=chrome100 --outfile=www/app.js",
+    "build": "node scripts/build.mjs",
     "serve": "npx http-server www -p 8080 -c-1",
     "sync": "npm run build && npx cap sync android"
   },

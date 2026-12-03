@@ -10,6 +10,8 @@ import { loadVideo, extractFrames } from './video.js';
 import * as packs from './packs.js';
 
 const MAX_INPUT = 1600; // reducimos fotos enormes antes del recorte
+/* global __APP_VERSION__ */
+document.getElementById('ver').textContent = 'v' + __APP_VERSION__;
 
 // ---------- DOM ----------
 const $ = id => document.getElementById(id);
@@ -208,11 +210,11 @@ el.vGen.addEventListener('click', async () => {
     const fps = ui.fps;
     const raw = await extractFrames(v, +el.vStart.value, +el.vDur.value, fps, 512,
       (i, n) => showBusy(`Leyendo fotogramas ${i}/${n}…`));
-    let frames = raw, box;
+    let frames = raw, box, bg = null;
     if (el.vCut.checked) {
       frames = [];
       const t0 = performance.now();
-      const bg = detectFlatBackground(raw[0]); // ¿fondo liso? (blanco, negro, verde…)
+      bg = detectFlatBackground(raw[0]); // ¿fondo liso? (blanco, negro, verde…)
       if (bg) console.log('fondo liso detectado', bg.map(Math.round));
       for (let i = 0; i < raw.length; i++) {
         showBusy(`Recortando fotograma ${i + 1}/${raw.length}…`);
@@ -225,7 +227,8 @@ el.vGen.addEventListener('click', async () => {
     state.video.frames = frames;
     state.video.box = box ?? { x: 0, y: 0, w: raw[0].width, h: raw[0].height };
     state.video.frameMs = Math.round(1000 / fps);
-    el.info.textContent = `${frames.length} fotogramas · ${fmt(frames.length * state.video.frameMs / 1000)} s · el tamaño final se ajusta al guardar`;
+    const bgInfo = !el.vCut.checked ? '' : bg ? ` · fondo liso quitado (${bgName(bg)})` : ' · fondo no liso';
+    el.info.textContent = `${frames.length} fotogramas · ${fmt(frames.length * state.video.frameMs / 1000)} s${bgInfo}`;
     startPlay();
   } catch (e) {
     showError(e.message || String(e));
@@ -234,6 +237,14 @@ el.vGen.addEventListener('click', async () => {
     el.vGen.disabled = false;
   }
 });
+
+function bgName([r, g, b]) {
+  const l = (r + g + b) / 3;
+  if (l > 215) return 'blanco';
+  if (l < 40) return 'negro';
+  if (g > r + 30 && g > b + 30) return 'verde';
+  return `rgb ${Math.round(r)},${Math.round(g)},${Math.round(b)}`;
+}
 
 // ---------- Controles comunes ----------
 function showPanel(name) {
