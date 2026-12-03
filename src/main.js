@@ -4,6 +4,7 @@ import { Share } from '@capacitor/share';
 import { SIZE, makeCanvas, compose, opaqueBounds, unionBox } from './compose.js';
 import { cutout, prepare, analyze, checkLastRunCrashed } from './segment.js';
 import { openEditor } from './editor.js';
+import { detectFlatBackground, cleanFrame } from './cleanup.js';
 import { encodeStatic, encodeAnimated, ANIMATED_MAX_MS } from './webp.js';
 import { loadVideo, extractFrames } from './video.js';
 import * as packs from './packs.js';
@@ -211,9 +212,11 @@ el.vGen.addEventListener('click', async () => {
     if (el.vCut.checked) {
       frames = [];
       const t0 = performance.now();
+      const bg = detectFlatBackground(raw[0]); // ¿fondo liso? (blanco, negro, verde…)
+      if (bg) console.log('fondo liso detectado', bg.map(Math.round));
       for (let i = 0; i < raw.length; i++) {
         showBusy(`Recortando fotograma ${i + 1}/${raw.length}…`);
-        frames.push(await cutout(raw[i], showBusy));
+        frames.push(cleanFrame(raw[i], await cutout(raw[i], showBusy), bg));
       }
       console.log(`recorte vídeo: ${Math.round(performance.now() - t0)} ms`);
       box = unionBox(frames.map(opaqueBounds));
@@ -495,4 +498,4 @@ prepare().catch(() => {});
 })();
 
 // Solo para pruebas automáticas
-window.__stickers = { state, ui, packs, buildSticker, renderPacks };
+window.__stickers = { state, ui, packs, buildSticker, renderPacks, detectFlatBackground, cleanFrame };
